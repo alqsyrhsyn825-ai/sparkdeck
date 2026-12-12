@@ -41,7 +41,9 @@ button.alt{background:none;color:var(--accent)}button:disabled{opacity:.5}
 <div class="hero"><h1>✨ Sparkdeck</h1><p style="margin:0">Presentations, reports and quizzes from your own study sources.</p></div>
 
 <section id="make">
-<label for="key">Claude API key (saved on this device only)</label><input id="key" type="password" autocomplete="off">
+<label for="prov">AI provider</label><select id="prov"><option value="gemini">Gemini (free key)</option><option value="claude">Claude (paid key)</option></select>
+<label for="key">API key (saved on this device only)</label><input id="key" type="password" autocomplete="off">
+<label for="mdl">Model (leave as is, change only if it fails)</label><input id="mdl" autocapitalize="off" autocomplete="off">
 <label for="topic">Topic</label><input id="topic" dir="auto" placeholder="e.g. How vaccines work">
 <label for="src">Sources (paste text)</label><textarea id="src" rows="6" dir="auto"></textarea>
 <label for="file">Or add files (PDF, TXT, MD)</label><input id="file" type="file" multiple accept=".pdf,.txt,.md">
@@ -90,17 +92,27 @@ const say=t=>{$("status").textContent=t};
 $("status").onclick=()=>say("");
 const rtl=t=>/[\u0600-\u06FF]/.test(t||"");
 function add(p,tag,text,cls){const e=document.createElement(tag);e.textContent=text;e.dir="auto";if(cls)e.className=cls;p.appendChild(e);return e;}
-try{$("key").value=localStorage.getItem("key")||""}catch(e){}
+const DEF={gemini:["gemini-3.8-flash","gemini-3.5-flash-lite"],claude:["claude-sonnet-5-5","claude-haiku-5-5"]};
+function defs(){const p=$("prov").value,f=$("spd").value==="1";$("mdl").value=DEF[p][f?1:0];try{$("key").value=localStorage.getItem("key_"+p)||""}catch(e){}}
+try{$("prov").value=localStorage.getItem("prov")||"gemini"}catch(e){}
+$("prov").onchange=$("spd").onchange=defs;defs();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
 async function ai(prompt,fast){
-  const key=$("key").value.trim();if(!key)throw new Error("Add your API key first.");
-  try{localStorage.setItem("key",key)}catch(e){}
-  const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
-    body:JSON.stringify({model:fast?"claude-haiku-5-5":"claude-sonnet-5-5",max_tokens:16000,messages:[{role:"user",content:prompt}]})});
-  const d=await res.json();if(!res.ok)throw new Error(d.error&&d.error.message||res.status);
-  if(d.stop_reason==="max_tokens")throw new Error("Answer too long. Ask for less.");
-  const x=d.content.filter(c=>c.type==="text").map(c=>c.text).join("");
-  return JSON.parse(x.slice(x.indexOf("{"),x.lastIndexOf("}")+1));
+  const p=$("prov").value,key=$("key").value.trim(),model=$("mdl").value.trim();
+  if(!key)throw new Error("Add your API key first.");if(!model)throw new Error("Add a model name.");
+  try{localStorage.setItem("key_"+p,key);localStorage.setItem("prov",p)}catch(e){}
+  for(let a=0;a<3;a++){
+    const res=p==="gemini"
+      ?await fetch("https://generativelanguage.googleapis.com/v1beta/models/"+encodeURIComponent(model)+":generateContent",{method:"POST",headers:{"content-type":"application/json","x-goog-api-key":key},body:JSON.stringify({contents:[{parts:[{text:prompt}]}],generationConfig:{responseMimeType:"application/json",maxOutputTokens:16000}})})
+      :await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers:{"content-type":"application/json","x-api-key":key,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},body:JSON.stringify({model,max_tokens:16000,messages:[{role:"user",content:prompt}]})});
+    const d=await res.json().catch(()=>({}));
+    if((res.status===503||res.status===429)&&a<2){await wait(3000*(a+1));continue;}
+    if(!res.ok)throw new Error((d.error&&d.error.message)||("Error "+res.status));
+    const x=p==="gemini"?((((d.candidates||[])[0]||{}).content||{}).parts||[]).map(q=>q.text||"").join(""):(d.content||[]).filter(c=>c.type==="text").map(c=>c.text).join("");
+    try{return JSON.parse(x.slice(x.indexOf("{"),x.lastIndexOf("}")+1));}catch(e){throw new Error("The answer was cut or invalid. Try fewer items.");}
+  }
+  throw new Error("The AI service is busy. Try again in a minute.");
 }
 function save(name,blob){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),9000);}
 let deck={},si=0;
